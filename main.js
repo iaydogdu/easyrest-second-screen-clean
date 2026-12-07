@@ -1,4 +1,4 @@
-const { app, BrowserWindow, screen, ipcMain, net } = require('electron');
+const { app, BrowserWindow, screen, ipcMain, net, Tray, Menu, nativeImage } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
@@ -8,6 +8,8 @@ const express = require('express');
 
 let win = null;
 let server = null;
+let tray = null;          // GC tarafından silinmesin diye global tutulur
+let isQuitting = false;   // sadece bilinçli kapatmada (logo 5x, güncelleme, Windows kapanışı) true olur
 
 const HTTP_PORT = process.env.SECOND_SCREEN_PORT || 37251;
 
@@ -100,6 +102,7 @@ function guncellemeyiBostaKur() {
     if (!bosta) return;
     clearInterval(guncellemeZamanlayici);
     console.log('[AutoUpdater] Ekran bosta - guncelleme kuruluyor...');
+    isQuitting = true;
     autoUpdater.quitAndInstall();
   };
   guncellemeZamanlayici = setInterval(dene, 30 * 1000);
@@ -120,6 +123,7 @@ function createWindow() {
     fullscreen: true,
     kiosk: true,
     alwaysOnTop: 'screen-saver',
+    skipTaskbar: true,        // görev çubuğunda görünmesin, sadece gizli simgelerde (tray) dursun
     backgroundColor: '#000000',
     webPreferences: { 
       nodeIntegration: true, 
@@ -128,9 +132,42 @@ function createWindow() {
   });
 
   win.setMenuBarVisibility(false);
+  win.setSkipTaskbar(true);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  
+
+  // Alt+F4 vb. ile yanlışlıkla kapatmayı engelle. Bilinçli kapatma (logo 5x,
+  // güncelleme kurulumu, Windows oturum kapanışı) isQuitting'i true yapar.
+  win.on('close', (e) => {
+    if (!isQuitting) {
+      e.preventDefault();
+      console.log('[SecondScreen] Pencere kapatma engellendi');
+    }
+  });
+  win.on('query-session-end', () => { isQuitting = true; });
+  win.on('session-end', () => { isQuitting = true; });
+
   win.on('closed', () => { win = null; });
+}
+
+function ekraniGoster() {
+  if (!win) { createWindow(); return; }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.setKiosk(true);
+  win.focus();
+}
+
+function createTray() {
+  const icon = nativeImage.createFromPath(path.join(__dirname, 'assets', 'tray.png'));
+  tray = new Tray(icon);
+  tray.setToolTip(`360Restoran İkinci Ekran v${app.getVersion()}`);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: `360Restoran İkinci Ekran v${app.getVersion()}`, enabled: false },
+    { type: 'separator' },
+    { label: 'Ekranı Göster', click: ekraniGoster },
+    { label: 'Ekranı Yenile', click: () => win?.webContents.reload() }
+  ]));
+  tray.on('click', ekraniGoster);
 }
 
 // ── Arka plan resmi yerel önbelleği ──────────────────────────────────────
@@ -288,9 +325,12 @@ ipcMain.on('app:quit', () => {
   app.quit();
 });
 
+app.on('before-quit', () => { isQuitting = true; });
+
 app.whenReady().then(() => {
   initReklamCache();
   createWindow();
+  createTray();
   createHttpServer(); 
   
   console.log('[App] Uygulama başlatıldı - Server: 127.0.0.1:' + HTTP_PORT);
